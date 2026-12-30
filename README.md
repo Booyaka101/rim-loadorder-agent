@@ -1,6 +1,6 @@
 # RimWorld load-order agent
 
-Ask it why your modded RimWorld 1.6 game throws errors. It reads your ModsConfig.xml and Player.log, checks the list against what mod authors, the RimSort community and I have each said about those mods, and tells you what's wrong, who says so, and the smallest change that fixes it.
+Ask it why your modded RimWorld 1.6 or 1.7 (Waylith) game throws errors. It reads your ModsConfig.xml and Player.log (auto-detecting 1.6's `Player.log` and 1.7's `Logs/Player.log`), checks the list against what mod authors, the RimSort community and I have each said about those mods, and tells you what's wrong, who says so, and the smallest change that fixes it.
 
 The content lives in Sanity (project `49jweiga`, dataset `production`, public) and the agent reads it through Sanity Context. Built for the DEV Sanity challenge.
 
@@ -16,7 +16,7 @@ These disagree sometimes. When they do, a useful answer says who claims what ins
 
 ## What's here
 
-- `ingest/build.py` reads every installed mod's About.xml, RimSort's community rules and `ingest/incidents.json`, and writes `data/production.ndjson` (300 mods, 150 rules, 10 incidents, 2 mod lists).
+- `ingest/build.py` reads every installed mod's About.xml (using `--game-version` or `GAME_VERSION`, default `1.6`), RimSort's community rules and `ingest/incidents.json`, and writes `data/production.ndjson` (300 mods, 150 rules, 10 incidents, 2 mod lists).
 - `studio/` is the schema (mod, rule, incident, modList), deployed at https://rimworld-loadorder.sanity.studio/.
 - `context/sources.sh` is the Knowledge Base source query.
 - `agent/` is the agent, on the Claude Agent SDK. `check.ts` is a deterministic checker plus a reorderer that moves as few mods as it can. The agent gets it as a local MCP tool next to two Context MCP endpoints: `rimworld-kb` (the knowledge base) and `rimworld-data` (GROQ over the dataset).
@@ -33,13 +33,22 @@ npm test
 npm run check -- ../data/demo/ModsConfig.xml
 ```
 
-`check` needs no token, it reads the public dataset. The full agent also needs a Claude login (Claude Code) or `ANTHROPIC_API_KEY`, and an organization token with the Context Viewer role in `.env` (see `.env.example`):
+`check` needs no token; it reads the public dataset and can also scan your own installed mods and RimSort community rules (or run fully offline without Sanity):
+
+```sh
+npm run check -- --offline --game "D:/SteamLibrary/steamapps/common/RimWorld" --workshop "D:/SteamLibrary/steamapps/workshop/content/294100"
+npm run check -- --offline --mods-dir ./path/to/mods --community-rules ./communityRules.json ./ModsConfig.xml
+```
+
+You can also point `RIMWORLD_DIR`, `WORKSHOP_DIR`, and `COMMUNITY_RULES` env vars at your local install. `--mods-dir` is repeatable.
+
+The full agent also needs a Claude login (Claude Code) or `ANTHROPIC_API_KEY`, and an organization token with the Context Viewer role in `.env` (see `.env.example`, or pass `--offline` to use only the local `rimworld` MCP tools):
 
 ```sh
 npm run agent -- --list ../data/demo/ModsConfig.xml --log ../data/demo/Player.log "why does my game throw errors?"
 ```
 
-Without `--list` and `--log` it reads your own game's files. It never changes your ModsConfig.xml; if you accept the reorder it writes a new file next to it.
+Without `--list` and `--log` it reads your own game's `ModsConfig.xml` and resolves `Logs/Player.log` (RimWorld 1.7 Waylith) or `Player.log` (1.6) automatically. It never changes your ModsConfig.xml; if you accept the reorder it writes a new file next to it.
 
 ## Does the knowledge base help?
 

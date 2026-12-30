@@ -8,12 +8,18 @@ const client = createClient({projectId, dataset, apiVersion: '2025-02-19', useCd
 
 export type Source = 'author' | 'rimsort-community' | 'owner'
 
+export interface Dependency {
+  packageId: string
+  displayName: string | null
+  alternativePackageIds?: string[]
+}
+
 export interface Mod {
   packageId: string
   title: string
   supportedVersions: string[] | null
   kind: string | null
-  dependencies: {packageId: string; displayName: string | null}[] | null
+  dependencies: Dependency[] | null
   loadAfter: string[] | null
   loadBefore: string[] | null
   incompatibleWith: string[] | null
@@ -64,6 +70,10 @@ const QUERY = `{
 export async function fetchContent(ids: string[]): Promise<Content> {
   const res = await client.fetch<Content>(QUERY, {ids})
   return {...res, disabled: res.disabled ?? []}
+}
+
+export function emptyContent(): Content {
+  return {mods: [], rules: [], incidents: [], disabled: []}
 }
 
 export function query<T = unknown>(groq: string, params: Record<string, unknown> = {}) {

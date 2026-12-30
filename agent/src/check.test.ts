@@ -111,3 +111,35 @@ test('moved lists only mods outside the longest common subsequence', () => {
   assert.deepEqual(moved(['a', 'b', 'c', 'd'], ['a', 'c', 'd', 'b']), ['b'])
   assert.deepEqual(moved(['a', 'b'], ['a', 'b']), [])
 })
+
+test('checkLoadOrder checks supportedVersions against dynamic gameVersion while keeping 2-arg default at 1.6', () => {
+  const c = content([
+    mod('ludeon.rimworld', {supportedVersions: []}),
+    mod('only16', {supportedVersions: ['1.6']}),
+    mod('ready17', {supportedVersions: ['1.6', '1.7']}),
+  ])
+
+  const defaultReport = checkLoadOrder(['ludeon.rimworld', 'only16', 'ready17'], c)
+  assert.equal(defaultReport.gameVersion, '1.6')
+  assert.deepEqual(defaultReport.findings, [])
+
+  const report17 = checkLoadOrder(['ludeon.rimworld', 'only16', 'ready17'], c, '1.7.4976 rev1043')
+  assert.equal(report17.gameVersion, '1.7')
+  assert.deepEqual(report17.findings.map((f) => `${f.kind}:${f.mod}`), ['not-for-version:only16'])
+  assert.match(report17.findings[0].detail, /not 1\.7/)
+})
+
+test('alternativePackageIds satisfies a dependency when any alternative is active', () => {
+  const c = content([
+    mod('fork.lib', {supportedVersions: ['1.7']}),
+    mod('consumer', {
+      supportedVersions: ['1.7'],
+      dependencies: [{packageId: 'orig.lib', displayName: 'Orig Lib', alternativePackageIds: ['fork.lib', 'other.lib']}],
+    }),
+  ])
+  assert.deepEqual(checkLoadOrder(['fork.lib', 'consumer'], c, '1.7').findings, [])
+  assert.deepEqual(
+    checkLoadOrder(['consumer'], c, '1.7').findings.map((f) => `${f.kind}:${f.mod}:${f.other}`),
+    ['missing-dependency:consumer:orig.lib'],
+  )
+})
