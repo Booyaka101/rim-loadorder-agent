@@ -26,7 +26,7 @@ function localTools(inputs: Inputs) {
   const pathArg = (what: string) => z.string().optional().describe(`Path to ${what}; defaults to the player's own`)
   return createSdkMcpServer({
     name: 'rimworld',
-    version: '1.1.0',
+    version: '1.0.0',
     tools: [
       tool('read_mod_list', "The player's active mods from ModsConfig.xml, in load order (index 0 loads first).",
         {path: pathArg('ModsConfig.xml')},

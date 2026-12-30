@@ -120,6 +120,8 @@ test('readPlayerLog handles 1.7 Waylith prefixes, ERROR/FATAL lines, stack frame
     '2026-12-30 12:00:01.002 ERROR [RimWorld]   at Verse.DirectXmlCrossRefLoader.ResolveAll () [0x00010]',
     '2026-12-30 12:00:01.003 ERROR [RimWorld] [Ref CE32B4BE]',
     '2026-12-30 12:00:01.004 ERROR [RimWorld] Verse.Log:Error (string)',
+    '2026-12-30 12:00:01.005 ERROR [Ref 5445B9E2] Duplicate stacktrace, see ref for original',
+    '2026-12-30 12:00:01.006 ERROR [RimWorld]',
     '2026-12-30 12:00:02.001 ERROR [RimWorld] XML error: Could not resolve cross-reference',
     '2026-12-30 12:00:03.001 FATAL [RimWorld] Subsystem halted unexpectedly',
     '2026-12-30 12:00:04.001 WARN [RimWorld] Config error in VFE_IndustrialGenerators: overlap',

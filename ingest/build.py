@@ -156,6 +156,8 @@ def load_mods(game_version=None):
     ver = short_version(game_version or GAME_VERSION)
     mods = {}
     for base in (WORKSHOP, os.path.join(GAME, "Mods")):  # installed copy wins
+        if not os.path.isdir(base):
+            continue
         for wid in sorted(os.listdir(base)):
             about = os.path.join(base, wid, "About", "About.xml")
             if os.path.isfile(about):

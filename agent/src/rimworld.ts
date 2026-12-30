@@ -67,7 +67,8 @@ export interface LogEntry {
 }
 
 // RimWorld 1.7 (Waylith) prefixes every log line with timestamp, level, and optional [category].
-const WAYLITH_PREFIX = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ +(INFO|WARN|ERROR|FATAL|DEBUG|TRACE) +(?:\[[^\]]*\] )?/
+// Exclude [Ref ...] and [0x...] so category-less stack-trace lines still match TRACE after stripping.
+const WAYLITH_PREFIX = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+ +(INFO|WARN|ERROR|FATAL|DEBUG|TRACE) +(?:\[(?!Ref |0x)[^\]]*\](?: |$))?/
 
 /** Strip the RimWorld 1.7 (Waylith) timestamp, level, and optional [category] prefix. */
 export function stripWaylithPrefix(line: string): string {

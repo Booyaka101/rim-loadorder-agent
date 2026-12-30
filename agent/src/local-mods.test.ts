@@ -284,3 +284,13 @@ test('worked example: 1.7 ModsConfig, local v1.7 loadBeforeByVersion, 1.7 Logs/P
   assert.doesNotMatch(out, /unknown-mod|not-for-version/)
   assert.match(out, /proposed order moves 1:/)
 })
+
+test('offline mode flags missing non-official mods as unknown-mod and parseAboutXml rejects invalid input', async () => {
+  assert.equal(parseAboutXml('<ModMetaData><name>No Id</name></ModMetaData>', '1.7'), null)
+  assert.equal(parseAboutXml('<not-a-mod />', '1.7'), null)
+
+  const order = ['ludeon.rimworld', 'example.uninstalled']
+  const content = await loadContent(order, '1.7', {offline: true}, {})
+  const report = checkLoadOrder(order, content, '1.7')
+  assert.deepEqual(report.findings.map((f) => `${f.kind}:${f.mod}`), ['unknown-mod:example.uninstalled'])
+})

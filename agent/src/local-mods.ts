@@ -13,6 +13,29 @@ export interface LocalSourceOptions {
   offline?: boolean
 }
 
+export const LOCAL_CLI_OPTIONS = {
+  game: {type: 'string'},
+  workshop: {type: 'string'},
+  'mods-dir': {type: 'string', multiple: true},
+  'community-rules': {type: 'string'},
+  offline: {type: 'boolean', default: false},
+} as const
+
+export function localOptionsFromArgs(values: {
+  game?: string
+  workshop?: string
+  'mods-dir'?: string[]
+  'community-rules'?: string
+  offline?: boolean
+}): LocalSourceOptions {
+  return {
+    gameDir: values.game,
+    workshopDir: values.workshop,
+    modsDirs: values['mods-dir'],
+    communityRulesPath: values['community-rules'],
+    offline: values.offline,
+  }
+}
 const OFFICIAL_TITLES: Record<string, string> = {
   'ludeon.rimworld': 'Core',
   'ludeon.rimworld.royalty': 'Royalty',
@@ -62,72 +85,39 @@ function liNodes(container: unknown): unknown[] {
 }
 
 function liTexts(container: unknown): string[] {
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const item of liNodes(container)) {
-    const text = textOf(item)
-    if (text && !seen.has(text)) {
-      seen.add(text)
-      out.push(text)
-    }
-  }
-  return out
+  return [...new Set(liNodes(container).map(textOf).filter(Boolean))]
 }
 
-function forVersion(root: unknown, tag: string, version: string): {found: true; value: unknown} | {found: false} {
+function versionedContainer(root: unknown, tag: string, version: string): unknown {
   const holder = findKey(root, `${tag}ByVersion`)
-  if (!holder.found) return {found: false}
-  return findKey(holder.value, `v${version}`)
+  if (holder.found) {
+    const versioned = findKey(holder.value, `v${version}`)
+    if (versioned.found) return versioned.value
+  }
+  const fallback = findKey(root, tag)
+  return fallback.found ? fallback.value : undefined
 }
 
 /** Resolve an id list with RimWorld's *ByVersion override semantics (empty <vX.Y /> overrides unversioned). */
 function versionedIds(root: unknown, tag: string, version: string): string[] {
-  const versioned = forVersion(root, tag, version)
-  const container = versioned.found ? versioned.value : findKey(root, tag).found ? (findKey(root, tag) as {found: true; value: unknown}).value : undefined
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const raw of liTexts(container)) {
-    const id = raw.toLowerCase()
-    if (!seen.has(id)) {
-      seen.add(id)
-      out.push(id)
-    }
-  }
-  return out
-}
-
-function uniqueIds(...lists: string[][]): string[] {
-  const out: string[] = []
-  const seen = new Set<string>()
-  for (const list of lists) {
-    for (const id of list) {
-      if (!seen.has(id)) {
-        seen.add(id)
-        out.push(id)
-      }
-    }
-  }
-  return out
+  return [...new Set(liTexts(versionedContainer(root, tag, version)).map((s) => s.toLowerCase()))]
 }
 
 function parseDependencies(root: unknown, version: string): Dependency[] {
-  const versioned = forVersion(root, 'modDependencies', version)
-  const fallback = findKey(root, 'modDependencies')
-  const container = versioned.found ? versioned.value : fallback.found ? fallback.value : undefined
   const byId = new Map<string, Dependency>()
-  for (const item of liNodes(container)) {
+  for (const item of liNodes(versionedContainer(root, 'modDependencies', version))) {
     const pidHit = findKey(item, 'packageId')
     const packageId = pidHit.found ? textOf(pidHit.value).toLowerCase() : ''
     if (!packageId) continue
     const nameHit = findKey(item, 'displayName')
     const displayName = (nameHit.found ? textOf(nameHit.value) : '') || null
     const altHit = findKey(item, 'alternativePackageIds')
-    const alts = altHit.found ? uniqueIds(liTexts(altHit.value).map((s) => s.toLowerCase())) : []
+    const alts = altHit.found ? [...new Set(liTexts(altHit.value).map((s) => s.toLowerCase()))] : []
 
     const existing = byId.get(packageId)
     if (existing) {
       if (!existing.displayName && displayName) existing.displayName = displayName
-      if (alts.length) existing.alternativePackageIds = uniqueIds(existing.alternativePackageIds ?? [], alts)
+      if (alts.length) existing.alternativePackageIds = [...new Set([...(existing.alternativePackageIds ?? []), ...alts])]
       continue
     }
     byId.set(packageId, {
@@ -167,8 +157,8 @@ export function parseAboutXml(xml: string, gameVersion = GAME_VERSION, official 
     supportedVersions,
     kind: official || packageId.startsWith('ludeon.') ? 'official' : 'content',
     dependencies: parseDependencies(root, version),
-    loadAfter: uniqueIds(versionedIds(root, 'loadAfter', version), versionedIds(root, 'forceLoadAfter', version)),
-    loadBefore: uniqueIds(versionedIds(root, 'loadBefore', version), versionedIds(root, 'forceLoadBefore', version)),
+    loadAfter: [...new Set([...versionedIds(root, 'loadAfter', version), ...versionedIds(root, 'forceLoadAfter', version)])],
+    loadBefore: [...new Set([...versionedIds(root, 'loadBefore', version), ...versionedIds(root, 'forceLoadBefore', version)])],
     incompatibleWith: versionedIds(root, 'incompatibleWith', version),
     supersededBy: null,
   }
@@ -177,12 +167,12 @@ export function parseAboutXml(xml: string, gameVersion = GAME_VERSION, official 
 /** Scan a directory containing mod folders (or a single mod folder) for About/About.xml files. */
 export function scanModsDir(dir: string, gameVersion = GAME_VERSION, official = false): Mod[] {
   if (!existsSync(dir)) return []
-  const found: Mod[] = []
   const direct = join(dir, 'About', 'About.xml')
   if (existsSync(direct)) {
     const mod = parseAboutXml(readFileSync(direct, 'utf8'), gameVersion, official)
-    if (mod) found.push(mod)
+    return mod ? [mod] : []
   }
+  const found: Mod[] = []
   const entries = readdirSync(dir, {withFileTypes: true}).sort((a, b) => a.name.localeCompare(b.name))
   for (const entry of entries) {
     if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
@@ -215,7 +205,7 @@ export function loadCommunityRules(path: string, activeIds?: Set<string>): Rule[
 
     for (const relation of ['loadAfter', 'loadBefore', 'incompatibleWith'] as const) {
       const entries = body[relation]
-      if (!entries || typeof entries !== 'object') continue
+      if (!entries || typeof entries !== 'object' || Array.isArray(entries)) continue
       for (const [rawTarget, rawMeta] of Object.entries(entries as Record<string, unknown>)) {
         const target = rawTarget.toLowerCase()
         const meta = rawMeta && typeof rawMeta === 'object' ? (rawMeta as Record<string, unknown>) : {}
