@@ -8,6 +8,7 @@ hand-written incidents, and writes one document per line:
     npx sanity dataset import ../data/production.ndjson production --replace
 """
 
+import argparse
 import json
 import os
 import re
@@ -22,7 +23,7 @@ CONFIG = os.path.expandvars(r"%USERPROFILE%\AppData\LocalLow\Ludeon Studios\RimW
 ACTIVE_LIST = os.environ.get("MODS_CONFIG", os.path.join(CONFIG, "Config", "ModsConfig_FULL237_BACKUP_2026-06-29.xml"))
 OLD_LIST = os.path.join(CONFIG, "ModLists", "new begining.rml")
 RULES = os.environ.get("COMMUNITY_RULES", r"C:\tmp\rimdata\communityRules.json")
-GAME_VERSION = "1.6"
+GAME_VERSION = os.environ.get("GAME_VERSION", "1.6")
 
 OFFICIAL = {
     "ludeon.rimworld": "Core",
@@ -54,18 +55,41 @@ def doc_id(package_id):
     return "mod-" + re.sub(r"[^a-z0-9_-]", "-", package_id)
 
 
+def short_version(raw):
+    m = re.match(r"^\s*v?(\d+\.\d+)", str(raw or ""), re.I)
+    return m.group(1) if m else "1.6"
+
+
+def find_child(node, tag):
+    target = tag.lower()
+    for child in node:
+        if child.tag.lower() == target:
+            return child
+    return None
+
+
+def find_text(node, tag):
+    el = find_child(node, tag)
+    return el.text if el is not None and el.text else None
+
+
+def li_children(node):
+    return [child for child in node if child.tag.lower() == "li"] if node is not None else []
+
+
 def texts(node, tag):
-    el = node.find(tag)
-    return [li.text.strip() for li in el.findall("li") if li.text and li.text.strip()] if el is not None else []
+    el = find_child(node, tag)
+    return [li.text.strip() for li in li_children(el) if li.text and li.text.strip()]
 
 
-def by_version(node, tag):
-    """Entries for the current game version from a <fooByVersion><v1.6>... block."""
-    el = node.find(tag + "ByVersion")
+def by_version(node, tag, game_version=None):
+    """Entries for the target game version from a <fooByVersion><vX.Y>... block, or None if absent."""
+    ver_str = short_version(game_version or GAME_VERSION)
+    el = find_child(node, tag + "ByVersion")
     if el is None:
-        return []
-    ver = el.find("v" + GAME_VERSION)
-    return [li for li in ver.findall("li")] if ver is not None else []
+        return None
+    ver = find_child(el, "v" + ver_str)
+    return li_children(ver) if ver is not None else None
 
 
 def workshop_id_from(url):
@@ -73,37 +97,48 @@ def workshop_id_from(url):
     return m.group(1) if m else None
 
 
-def parse_about(path, workshop_id):
+def parse_about(path, workshop_id, game_version=None):
+    ver = short_version(game_version or GAME_VERSION)
     with open(path, "rb") as f:
         raw = f.read().decode("utf-8-sig", errors="replace")
     try:
         root = ET.fromstring(raw)
     except ET.ParseError:
         # A few authors ship bare ampersands; escape those and retry.
-        root = ET.fromstring(re.sub(r"&(?!\w+;|#\d+;)", "&amp;", raw))
-    package_id = (root.findtext("packageId") or "").strip().lower()
+        root = ET.fromstring(re.sub(r"&(?!(?:[a-zA-Z][\w.-]*|#\d+|#x[0-9a-fA-F]+);)", "&amp;", raw))
+    package_id = (find_text(root, "packageId") or "").strip().lower()
     if not package_id:
         return None
 
     def links(tag):
-        out = []
-        for pid in texts(root, tag) + [li.text.strip() for li in by_version(root, tag) if li.text]:
-            out.append({"packageId": pid.lower()})
-        return out
+        versioned = by_version(root, tag, ver)
+        if versioned is not None:
+            pids = [li.text.strip() for li in versioned if li.text and li.text.strip()]
+        else:
+            pids = texts(root, tag)
+        return [{"packageId": pid.lower()} for pid in pids]
 
     deps = []
-    deps_el = root.find("modDependencies")
-    for li in (list(deps_el) if deps_el is not None else []) + by_version(root, "modDependencies"):
-        pid = (li.findtext("packageId") or "").strip().lower()
+    versioned_deps = by_version(root, "modDependencies", ver)
+    dep_nodes = versioned_deps if versioned_deps is not None else li_children(find_child(root, "modDependencies"))
+    for li in dep_nodes:
+        pid = (find_text(li, "packageId") or "").strip().lower()
         if pid:
-            deps.append({"packageId": pid, "displayName": (li.findtext("displayName") or "").strip() or None,
-                         "workshopId": workshop_id_from(li.findtext("steamWorkshopUrl"))})
+            alts = [a.lower() for a in texts(li, "alternativePackageIds")]
+            entry = {
+                "packageId": pid,
+                "displayName": (find_text(li, "displayName") or "").strip() or None,
+                "workshopId": workshop_id_from(find_text(li, "steamWorkshopUrl")),
+            }
+            if alts:
+                entry["alternativePackageIds"] = alts
+            deps.append(entry)
 
-    authors = texts(root, "authors") or [a.strip() for a in (root.findtext("author") or "").split(",") if a.strip()]
+    authors = texts(root, "authors") or [a.strip() for a in (find_text(root, "author") or "").split(",") if a.strip()]
     return {
         "_id": doc_id(package_id),
         "_type": "mod",
-        "title": (root.findtext("name") or package_id).strip(),
+        "title": (find_text(root, "name") or package_id).strip(),
         "packageId": package_id,
         "workshopId": workshop_id,
         "authors": authors,
@@ -112,23 +147,24 @@ def parse_about(path, workshop_id):
         "loadAfter": links("loadAfter") + links("forceLoadAfter"),
         "loadBefore": links("loadBefore") + links("forceLoadBefore"),
         "incompatibleWith": links("incompatibleWith"),
-        "description": RICH_TEXT.sub("", (root.findtext("description") or "")).strip(),
-        "url": (root.findtext("url") or "").strip() or None,
+        "description": RICH_TEXT.sub("", (find_text(root, "description") or "")).strip(),
+        "url": (find_text(root, "url") or "").strip() or None,
     }
 
 
-def load_mods():
+def load_mods(game_version=None):
+    ver = short_version(game_version or GAME_VERSION)
     mods = {}
     for base in (WORKSHOP, os.path.join(GAME, "Mods")):  # installed copy wins
         for wid in sorted(os.listdir(base)):
             about = os.path.join(base, wid, "About", "About.xml")
             if os.path.isfile(about):
-                mod = parse_about(about, wid if wid.isdigit() else None)
+                mod = parse_about(about, wid if wid.isdigit() else None, game_version=ver)
                 if mod:
                     mods[mod["packageId"]] = mod
     for pid, name in OFFICIAL.items():
         mods[pid] = {"_id": doc_id(pid), "_type": "mod", "title": name, "packageId": pid,
-                     "authors": ["Ludeon Studios"], "supportedVersions": [GAME_VERSION], "kind": "official",
+                     "authors": ["Ludeon Studios"], "supportedVersions": [ver], "kind": "official",
                      "dependencies": [] if pid == "ludeon.rimworld" else [{"packageId": "ludeon.rimworld"}],
                      "loadAfter": [] if pid == "ludeon.rimworld" else [{"packageId": "ludeon.rimworld"}],
                      "loadBefore": [], "incompatibleWith": []}
@@ -160,17 +196,18 @@ def resolve_links(mods):
         m.setdefault("kind", "framework" if dependents[m["packageId"]] >= 2 else "content")
 
 
-def supersede(mods, active):
-    """Point each mod that doesn't declare 1.6 at an active 1.6 mod with the same base name."""
+def supersede(mods, active, game_version=None):
+    """Point each mod that doesn't declare the target version at an active mod with the same base name."""
+    ver = short_version(game_version or GAME_VERSION)
     def base(title):
         t = re.sub(r"\[[^\]]*\]|\([^)]*\)|continued|unofficial|legacy|fork(ed)?|\d(\.\d)?", "", title.lower())
         return re.sub(r"[^a-z]+", " ", t).strip()
     by_base = {}
     for pid in active:
-        if pid in mods and GAME_VERSION in mods[pid]["supportedVersions"]:
+        if pid in mods and ver in mods[pid]["supportedVersions"]:
             by_base.setdefault(base(mods[pid]["title"]), pid)
     for m in mods.values():
-        if GAME_VERSION not in m["supportedVersions"]:
+        if ver not in m["supportedVersions"]:
             target = by_base.get(base(m["title"]))
             if target and target != m["packageId"]:
                 m["supersededBy"] = {"_type": "reference", "_ref": mods[target]["_id"], "_weak": True}
@@ -182,10 +219,11 @@ def read_list(path, tag):
     return [li.text.strip().lower() for li in el.findall("li")]
 
 
-def mod_lists(mods, active):
+def mod_lists(mods, active, game_version=None):
+    ver = short_version(game_version or GAME_VERSION)
     current = {
-        "_id": "modlist-current", "_type": "modList", "title": "Owner's RimWorld 1.6 list",
-        "gameVersion": GAME_VERSION,
+        "_id": "modlist-current", "_type": "modList", "title": f"Owner's RimWorld {ver} list",
+        "gameVersion": ver,
         "entries": [link(mods, pid, key=f"e{i}") for i, pid in enumerate(active)],
         "disabled": [{"_key": f"d{i}", "mod": link(mods, pid, key=f"m{i}"), "reason": reason}
                      for i, (pid, reason) in enumerate(DISABLED.items())],
@@ -241,13 +279,26 @@ def incidents(mods):
     return items
 
 
-def main():
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Build a Sanity NDJSON import from a local RimWorld install.")
+    parser.add_argument(
+        "--game-version",
+        default=os.environ.get("GAME_VERSION", GAME_VERSION),
+        help="RimWorld major.minor version (default: GAME_VERSION env var or 1.6)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    global GAME_VERSION
+    args = parse_args(argv)
+    GAME_VERSION = short_version(args.game_version)
     sys.stdout.reconfigure(encoding="utf-8")
-    mods = load_mods()
+    mods = load_mods(GAME_VERSION)
     active = read_list(ACTIVE_LIST, "activeMods")
     resolve_links(mods)
-    supersede(mods, active)
-    docs = list(mods.values()) + mod_lists(mods, active) + community_rules(mods) + incidents(mods)
+    supersede(mods, active, GAME_VERSION)
+    docs = list(mods.values()) + mod_lists(mods, active, GAME_VERSION) + community_rules(mods) + incidents(mods)
     for d in docs:
         sys.stdout.write(json.dumps({k: v for k, v in d.items() if v not in (None, [])}, ensure_ascii=False) + "\n")
     missing = sorted({pid for pid in active if pid not in mods} | set(DISABLED) - set(mods))

@@ -1,45 +1,54 @@
 import {createSdkMcpServer, query, tool, type Options} from '@anthropic-ai/claude-agent-sdk'
+import {existsSync} from 'node:fs'
 import {dirname, resolve} from 'node:path'
 import {z} from 'zod'
-import {checkLoadOrder, proposeOrder} from './check.ts'
+import {checkLoadOrder, GAME_VERSION, proposeOrder} from './check.ts'
 import {fetchContent} from './content.ts'
-import {MODS_CONFIG, PLAYER_LOG, readModList, readPlayerLog, writeModList} from './rimworld.ts'
+import {loadContent, type LocalSourceOptions} from './local-mods.ts'
+import {MODS_CONFIG, readModList, readPlayerLog, resolvePlayerLog, shortVersion, writeModList} from './rimworld.ts'
 
 const CONTEXT = 'https://api.sanity.io/v1/context/organizations'
 
 const json = (value: unknown) => ({content: [{type: 'text' as const, text: JSON.stringify(value, null, 1)}]})
 
-export interface Inputs {
+export interface Inputs extends LocalSourceOptions {
   list: string
-  log: string
+  log?: string
+}
+
+function defaultLogPath(inputs: Inputs): string {
+  if (inputs.log) return inputs.log
+  const version = existsSync(inputs.list) ? readModList(inputs.list).version : undefined
+  return resolvePlayerLog(version)
 }
 
 function localTools(inputs: Inputs) {
   const pathArg = (what: string) => z.string().optional().describe(`Path to ${what}; defaults to the player's own`)
   return createSdkMcpServer({
     name: 'rimworld',
-    version: '1.0.0',
+    version: '1.1.0',
     tools: [
       tool('read_mod_list', "The player's active mods from ModsConfig.xml, in load order (index 0 loads first).",
         {path: pathArg('ModsConfig.xml')},
         async ({path}) => {
           const {version, order} = readModList(path ?? inputs.list)
-          return json({gameVersion: version, count: order.length, order})
+          return json({gameVersion: shortVersion(version) || GAME_VERSION, rawVersion: version, count: order.length, order})
         }),
       tool('read_player_log',
         "Problem lines from the player's Player.log, deduplicated with counts, stack frames removed. Lines matching an owner incident's signature carry that incident's id.",
         {path: pathArg('Player.log')},
         async ({path}) => {
-          const {incidents} = await fetchContent([])
-          return json(readPlayerLog(path ?? inputs.log, incidents))
+          const incidents = inputs.offline ? [] : (await fetchContent([])).incidents
+          return json(readPlayerLog(path ?? defaultLogPath(inputs), incidents))
         }),
       tool('check_load_order',
-        'Deterministic check of the mod list against the dataset: missing dependencies, order violations, author/community contradictions, incompatible pairs, load-top/bottom rules, mods not declared for 1.6 (with replacements), mods the owner disabled. Each finding names its source. Also returns the smallest reorder that satisfies every order claim.',
+        'Deterministic check of the mod list against Sanity and/or local About.xml and RimSort community rules: missing dependencies, order violations, author/community contradictions, incompatible pairs, load-top/bottom rules, mods not declared for the active RimWorld version (with replacements), mods the owner disabled. Each finding names its source. Also returns the smallest reorder that satisfies every order claim.',
         {path: pathArg('ModsConfig.xml')},
         async ({path}) => {
-          const {order} = readModList(path ?? inputs.list)
-          const content = await fetchContent(order)
-          const report = checkLoadOrder(order, content)
+          const {version, order} = readModList(path ?? inputs.list)
+          const gameVersion = shortVersion(version) || GAME_VERSION
+          const content = await loadContent(order, gameVersion, inputs)
+          const report = checkLoadOrder(order, content, gameVersion)
           const proposal = proposeOrder(order, content)
           const position = (id: string) => ({mod: id, from: order.indexOf(id), to: proposal.order.indexOf(id)})
           return json({...report, reorder: {moves: proposal.moved.map(position), ignoredClaims: proposal.ignored}})
@@ -50,8 +59,9 @@ function localTools(inputs: Inputs) {
         async ({out, path}) => {
           const source = path ?? inputs.list
           const target = resolve(dirname(source), out)
-          const {order} = readModList(source)
-          const proposal = proposeOrder(order, await fetchContent(order))
+          const {version, order} = readModList(source)
+          const gameVersion = shortVersion(version) || GAME_VERSION
+          const proposal = proposeOrder(order, await loadContent(order, gameVersion, inputs))
           writeModList(proposal.order, target, source)
           return json({written: target, moved: proposal.moved})
         }),
@@ -59,7 +69,7 @@ function localTools(inputs: Inputs) {
   })
 }
 
-const INTRO = `You help a RimWorld 1.6 player understand why their modded game throws errors and what to change.
+const INTRO = `You help a RimWorld 1.6 / 1.7 (Waylith) player understand why their modded game throws errors and what to change.
 
 You have three kinds of source, and they carry different authority:
 - the mod author (About.xml: dependencies, load order, incompatibilities, supported versions),
@@ -106,6 +116,6 @@ export function agentOptions(inputs: Inputs, model: string, servers = SERVERS): 
   }
 }
 
-export function ask(prompt: string, inputs: Inputs = {list: MODS_CONFIG, log: PLAYER_LOG}, model = 'claude-sonnet-5', servers = SERVERS) {
+export function ask(prompt: string, inputs: Inputs = {list: MODS_CONFIG}, model = 'claude-sonnet-5', servers = SERVERS) {
   return query({prompt, options: agentOptions(inputs, model, servers)})
 }

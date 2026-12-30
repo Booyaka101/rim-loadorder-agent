@@ -1,4 +1,5 @@
 import type {Content, Source} from './content.ts'
+import {shortVersion} from './rimworld.ts'
 
 export const GAME_VERSION = '1.6'
 
@@ -31,24 +32,28 @@ export interface Edge {
 }
 
 export interface Report {
+  gameVersion: string
   checked: number
   findings: Finding[]
   incidents: {id: string; title: string; verdict: string}[]
 }
 
-const isOfficial = (id: string) => id.startsWith('ludeon.')
+const isOfficial = (id: string) => id.toLowerCase().startsWith('ludeon.')
 
 export function orderEdges(content: Content): Edge[] {
   const edges: Edge[] = []
   for (const m of content.mods) {
-    for (const t of m.loadAfter ?? []) edges.push({before: t, after: m.packageId, source: 'author'})
-    for (const t of m.loadBefore ?? []) edges.push({before: m.packageId, after: t, source: 'author'})
+    const id = m.packageId.toLowerCase()
+    for (const t of m.loadAfter ?? []) edges.push({before: t.toLowerCase(), after: id, source: 'author'})
+    for (const t of m.loadBefore ?? []) edges.push({before: id, after: t.toLowerCase(), source: 'author'})
   }
   for (const r of content.rules) {
     if (!r.target) continue
     const note = r.note ?? undefined
-    if (r.relation === 'loadAfter') edges.push({before: r.target, after: r.subject, source: 'rimsort-community', note})
-    if (r.relation === 'loadBefore') edges.push({before: r.subject, after: r.target, source: 'rimsort-community', note})
+    const subject = r.subject.toLowerCase()
+    const target = r.target.toLowerCase()
+    if (r.relation === 'loadAfter') edges.push({before: target, after: subject, source: 'rimsort-community', note})
+    if (r.relation === 'loadBefore') edges.push({before: subject, after: target, source: 'rimsort-community', note})
   }
   return edges
 }
@@ -65,28 +70,32 @@ function edgeFinding(e: Edge, name: (id: string) => string): Finding {
 }
 
 /** Check a load order against everything the dataset knows. Pure: no I/O. */
-export function checkLoadOrder(order: string[], content: Content): Report {
-  const pos = new Map(order.map((id, i) => [id, i]))
-  const active = (id: string) => pos.has(id)
-  const mods = new Map(content.mods.map((m) => [m.packageId, m]))
+export function checkLoadOrder(order: string[], content: Content, gameVersion = GAME_VERSION): Report {
+  const version = shortVersion(gameVersion) || GAME_VERSION
+  const normalized = order.map((id) => id.toLowerCase())
+  const pos = new Map(normalized.map((id, i) => [id, i]))
+  const active = (id: string) => pos.has(id.toLowerCase())
+  const mods = new Map(content.mods.map((m) => [m.packageId.toLowerCase(), m]))
   const name = (id: string) => (mods.has(id) ? `${mods.get(id)!.title} (${id})` : id)
   const findings: Finding[] = []
 
-  for (const id of order) {
+  for (const id of normalized) {
     const m = mods.get(id)
     if (!m) {
       findings.push({kind: 'unknown-mod', mod: id, source: 'owner', detail: `${id} is not in the dataset, so nothing about it can be checked`})
       continue
     }
     for (const d of m.dependencies ?? []) {
-      if (!active(d.packageId)) {
-        findings.push({kind: 'missing-dependency', mod: id, other: d.packageId, source: 'author',
-          detail: `${m.title} requires ${d.displayName ?? d.packageId} (${d.packageId}), which is not active`})
+      const depId = d.packageId.toLowerCase()
+      const satisfied = active(depId) || (d.alternativePackageIds ?? []).some(active)
+      if (!satisfied) {
+        findings.push({kind: 'missing-dependency', mod: id, other: depId, source: 'author',
+          detail: `${m.title} requires ${d.displayName ?? depId} (${depId}), which is not active`})
       }
     }
-    if (!isOfficial(id) && m.supportedVersions && !m.supportedVersions.includes(GAME_VERSION)) {
+    if (!isOfficial(id) && m.supportedVersions && !m.supportedVersions.includes(version)) {
       const f: Finding = {kind: 'not-for-version', mod: id, source: 'author',
-        detail: `${m.title} declares ${m.supportedVersions.join(', ') || 'no versions'}, not ${GAME_VERSION}`}
+        detail: `${m.title} declares ${m.supportedVersions.join(', ') || 'no versions'}, not ${version}`}
       if (m.supersededBy) f.note = `replace with ${m.supersededBy.title} (${m.supersededBy.packageId})`
       findings.push(f)
     }
@@ -116,8 +125,15 @@ export function checkLoadOrder(order: string[], content: Content): Report {
   }
 
   const incompatible = new Map<string, Source>()
-  for (const m of content.mods) for (const t of m.incompatibleWith ?? []) incompatible.set(`${m.packageId}|${t}`, 'author')
-  for (const r of content.rules) if (r.relation === 'incompatibleWith' && r.target) incompatible.set(`${r.subject}|${r.target}`, 'rimsort-community')
+  for (const m of content.mods) {
+    const id = m.packageId.toLowerCase()
+    for (const t of m.incompatibleWith ?? []) incompatible.set(`${id}|${t.toLowerCase()}`, 'author')
+  }
+  for (const r of content.rules) {
+    if (r.relation === 'incompatibleWith' && r.target) {
+      incompatible.set(`${r.subject.toLowerCase()}|${r.target.toLowerCase()}`, 'rimsort-community')
+    }
+  }
   for (const [pair, source] of incompatible) {
     const [a, b] = pair.split('|')
     if (active(a) && active(b) && !(b < a && incompatible.has(`${b}|${a}`))) {
@@ -128,7 +144,7 @@ export function checkLoadOrder(order: string[], content: Content): Report {
   const {top, bottom} = placementRules(content)
   // A mod that must load before the game itself (Harmony, Prepatcher) is above any load-top rule.
   const aboveGame = new Set(edges.filter((e) => isOfficial(e.after)).map((e) => e.before))
-  const ordinary = order.filter((id) => !isOfficial(id) && !aboveGame.has(id) && !top.has(id) && !bottom.has(id))
+  const ordinary = normalized.filter((id) => !isOfficial(id) && !aboveGame.has(id) && !top.has(id) && !bottom.has(id))
   const firstOrdinary = ordinary.length ? pos.get(ordinary[0])! : Infinity
   const lastOrdinary = ordinary.length ? pos.get(ordinary.at(-1)!)! : -Infinity
   for (const id of top) {
@@ -143,8 +159,9 @@ export function checkLoadOrder(order: string[], content: Content): Report {
   }
 
   for (const d of content.disabled) {
-    if (active(d.packageId)) {
-      findings.push({kind: 'owner-disabled', mod: d.packageId, source: 'owner', detail: `the owner disabled ${name(d.packageId)} on this list: ${d.reason}`})
+    const id = d.packageId.toLowerCase()
+    if (active(id)) {
+      findings.push({kind: 'owner-disabled', mod: id, source: 'owner', detail: `the owner disabled ${name(id)} on this list: ${d.reason}`})
     }
   }
 
@@ -152,15 +169,16 @@ export function checkLoadOrder(order: string[], content: Content): Report {
     .filter((i) => i.mods?.some(active))
     .map((i) => ({id: i._id, title: i.title, verdict: i.verdict}))
 
-  return {checked: order.length, findings, incidents}
+  return {gameVersion: version, checked: normalized.length, findings, incidents}
 }
 
 function placementRules(content: Content) {
   const top = new Set<string>()
   const bottom = new Set<string>()
   for (const r of content.rules) {
-    if (r.relation === 'loadTop') top.add(r.subject)
-    if (r.relation === 'loadBottom') bottom.add(r.subject)
+    const id = r.subject.toLowerCase()
+    if (r.relation === 'loadTop') top.add(id)
+    if (r.relation === 'loadBottom') bottom.add(id)
   }
   return {top, bottom}
 }
@@ -180,14 +198,15 @@ export interface Proposal {
  * load-bottom rules are left to the report.
  */
 export function proposeOrder(order: string[], content: Content): Proposal {
-  const active = new Set(order)
+  const normalized = order.map((id) => id.toLowerCase())
+  const active = new Set(normalized)
   const edges = orderEdges(content).filter((e) => active.has(e.before) && active.has(e.after))
   const stuck: Edge[] = []
   const violated = (o: string[]) => {
     const pos = new Map(o.map((id, i) => [id, i]))
     return edges.filter((e) => !stuck.includes(e) && pos.get(e.before)! > pos.get(e.after)!)
   }
-  let current = order
+  let current = normalized
   for (let bad = violated(current); bad.length; ) {
     const e = bad[0]
     const best = [moveTo(current, e.after, e.before, 1), moveTo(current, e.before, e.after, 0)]
@@ -201,9 +220,9 @@ export function proposeOrder(order: string[], content: Content): Proposal {
       bad = violated(current)
     }
   }
-  if (!stuck.length) return {order: current, moved: moved(order, current), ignored: []}
+  if (!stuck.length) return {order: current, moved: moved(normalized, current), ignored: []}
   const [best] = [stableSort(current, edges, false), stableSort(current, edges, true)]
-    .map((r) => ({...r, moved: moved(order, r.order)}))
+    .map((r) => ({...r, moved: moved(normalized, r.order)}))
     .sort((x, y) => x.ignored.length - y.ignored.length || x.moved.length - y.moved.length)
   return best
 }
