@@ -3,7 +3,7 @@ import {existsSync} from 'node:fs'
 import {parseArgs} from 'node:util'
 import {ask, SERVERS} from './agent.ts'
 import {LOCAL_CLI_OPTIONS, localOptionsFromArgs} from './local-mods.ts'
-import {MODS_CONFIG} from './rimworld.ts'
+import {resolveModsConfig} from './rimworld.ts'
 
 const envFile = new URL('../../.env', import.meta.url)
 if (existsSync(envFile)) process.loadEnvFile(envFile)
@@ -18,7 +18,7 @@ const {values, positionals} = parseArgs({
   },
 })
 const question = positionals.join(' ') || 'Check my mod list against my log. What is wrong, and what is the smallest change that fixes it?'
-const inputs = {list: values.list ?? MODS_CONFIG, log: values.log, ...localOptionsFromArgs(values)}
+const inputs = {list: values.list ?? resolveModsConfig(), log: values.log, ...localOptionsFromArgs(values)}
 const servers = values.offline ? (['rimworld'] as const) : SERVERS
 
 for await (const msg of ask(question, inputs, values.model, [...servers])) {

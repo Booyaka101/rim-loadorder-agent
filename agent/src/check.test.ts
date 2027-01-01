@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {checkLoadOrder, moved, proposeOrder} from './check.ts'
+import {checkLoadOrder, moved, orderEdges, proposeOrder} from './check.ts'
 import type {Content, Mod, Rule} from './content.ts'
 
 function mod(packageId: string, extra: Partial<Mod> = {}): Mod {
@@ -142,4 +142,106 @@ test('alternativePackageIds satisfies a dependency when any alternative is activ
     checkLoadOrder(['consumer'], c, '1.7').findings.map((f) => `${f.kind}:${f.mod}:${f.other}`),
     ['missing-dependency:consumer:orig.lib'],
   )
+})
+
+test('orderEdges emits deduplicated dependency edges using active alternativePackageIds and preserves 1-arg behavior', () => {
+  const c = content([
+    mod('orig.lib'),
+    mod('fork.lib'),
+    mod('consumer', {
+      loadAfter: ['orig.lib'],
+      dependencies: [{packageId: 'orig.lib', displayName: 'Orig Lib', alternativePackageIds: ['fork.lib']}],
+    }),
+  ])
+
+  // 1-arg call stays backwards-compatible via primary packageId and deduplicates with loadAfter.
+  assert.deepEqual(orderEdges(c), [{before: 'orig.lib', after: 'consumer', source: 'author'}])
+
+  // Active primary emits primary edge (deduplicated).
+  assert.deepEqual(orderEdges(c, new Set(['orig.lib', 'fork.lib', 'consumer'])), [
+    {before: 'orig.lib', after: 'consumer', source: 'author'},
+  ])
+
+  // Only alternative active emits alternative edge; wrong order is flagged and repaired.
+  assert.deepEqual(orderEdges(c, new Set(['fork.lib', 'consumer'])), [
+    {before: 'fork.lib', after: 'consumer', source: 'author'},
+    {before: 'orig.lib', after: 'consumer', source: 'author'},
+  ])
+  const order = ['consumer', 'fork.lib']
+  assert.deepEqual(kinds(order, c), ['order:consumer'])
+  assert.deepEqual(proposeOrder(order, c).order, ['fork.lib', 'consumer'])
+})
+
+test('worked example: proposeOrder resolves dependency order and loadBottom placement cleanly', () => {
+  const c = content(
+    [
+      mod('ludeon.rimworld', {supportedVersions: []}),
+      mod('mod.lib'),
+      mod('mod.consumer', {dependencies: [{packageId: 'mod.lib', displayName: 'Lib'}]}),
+      mod('mod.rocketman'),
+      mod('mod.content'),
+    ],
+    [rule('mod.rocketman', 'loadBottom')],
+  )
+  const initial = ['ludeon.rimworld', 'mod.consumer', 'mod.lib', 'mod.rocketman', 'mod.content']
+  assert.deepEqual(kinds(initial, c), ['order:mod.consumer', 'load-bottom:mod.rocketman'])
+
+  const proposal = proposeOrder(initial, c)
+  assert.deepEqual(proposal.order, ['ludeon.rimworld', 'mod.lib', 'mod.consumer', 'mod.content', 'mod.rocketman'])
+  assert.deepEqual(proposal.ignored, [])
+  assert.deepEqual(checkLoadOrder(proposal.order, c).findings, [])
+})
+
+test('proposeOrder applies loadTop and loadBottom chains without violating edges or pushing above official/aboveGame', () => {
+  // loadTop depending on an ordinary mod stays after its dependency.
+  const depTop = content(
+    [
+      mod('ludeon.rimworld', {supportedVersions: []}),
+      mod('mod.content'),
+      mod('mod.dep'),
+      mod('mod.top', {dependencies: [{packageId: 'mod.dep', displayName: 'Dep'}]}),
+    ],
+    [rule('mod.top', 'loadTop')],
+  )
+  const depTopOrder = ['ludeon.rimworld', 'mod.content', 'mod.dep', 'mod.top']
+  assert.deepEqual(proposeOrder(depTopOrder, depTop).order, depTopOrder)
+
+  // Official ludeon.* stays above ordinary loadTop, while Harmony (loadBefore ludeon.rimworld) stays above Core.
+  const officialTop = content(
+    [
+      mod('brrainz.harmony', {loadBefore: ['ludeon.rimworld']}),
+      mod('ludeon.rimworld', {supportedVersions: []}),
+      mod('mod.content'),
+      mod('mod.top'),
+    ],
+    [rule('brrainz.harmony', 'loadTop'), rule('mod.top', 'loadTop')],
+  )
+  const fixed = proposeOrder(['ludeon.rimworld', 'mod.content', 'mod.top', 'brrainz.harmony'], officialTop)
+  assert.deepEqual(fixed.order, ['brrainz.harmony', 'ludeon.rimworld', 'mod.top', 'mod.content'])
+  assert.deepEqual(checkLoadOrder(fixed.order, officialTop).findings, [])
+
+  // Chained loadTop and loadBottom mods keep relative order.
+  const chains = content(
+    [
+      mod('ludeon.rimworld', {supportedVersions: []}),
+      mod('mod.bota'),
+      mod('mod.botb', {loadAfter: ['mod.bota']}),
+      mod('mod.content'),
+      mod('mod.topa'),
+      mod('mod.topb', {loadAfter: ['mod.topa']}),
+    ],
+    [rule('mod.topa', 'loadTop'), rule('mod.topb', 'loadTop'), rule('mod.bota', 'loadBottom'), rule('mod.botb', 'loadBottom')],
+  )
+  const chainFixed = proposeOrder(['ludeon.rimworld', 'mod.bota', 'mod.botb', 'mod.content', 'mod.topa', 'mod.topb'], chains)
+  assert.deepEqual(chainFixed.order, ['ludeon.rimworld', 'mod.topa', 'mod.topb', 'mod.content', 'mod.bota', 'mod.botb'])
+  assert.deepEqual(checkLoadOrder(chainFixed.order, chains).findings, [])
+
+  // Mutual loadAfter cycle still breaks cleanly when placement rules are present.
+  const cycle = content(
+    [mod('a', {loadAfter: ['b']}), mod('b', {loadAfter: ['a']}), mod('c'), mod('bot')],
+    [rule('bot', 'loadBottom')],
+  )
+  const cycleFixed = proposeOrder(['bot', 'a', 'b', 'c'], cycle)
+  assert.equal(cycleFixed.ignored.length, 1)
+  assert.equal(cycleFixed.order.at(-1), 'bot')
 })

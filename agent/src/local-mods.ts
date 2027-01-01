@@ -3,7 +3,7 @@ import {join} from 'node:path'
 import {XMLParser} from 'fast-xml-parser'
 import {GAME_VERSION} from './check.ts'
 import {emptyContent, fetchContent, type Content, type Dependency, type Incident, type Mod, type Rule} from './content.ts'
-import {shortVersion} from './rimworld.ts'
+import {discoverSteamLibraries, pathModuleFor, resolveHome, RIMWORLD_APP_ID, shortVersion, type PathOptions} from './rimworld.ts'
 
 export interface LocalSourceOptions {
   gameDir?: string
@@ -11,6 +11,16 @@ export interface LocalSourceOptions {
   modsDirs?: string[]
   communityRulesPath?: string
   offline?: boolean
+  noAutodiscover?: boolean
+}
+
+export interface DiscoveredSources {
+  steamLibraries: string[]
+  gameDir?: string
+  dataDir?: string
+  modsDir?: string
+  workshopDir?: string
+  communityRulesPath?: string
 }
 
 export const LOCAL_CLI_OPTIONS = {
@@ -19,6 +29,7 @@ export const LOCAL_CLI_OPTIONS = {
   'mods-dir': {type: 'string', multiple: true},
   'community-rules': {type: 'string'},
   offline: {type: 'boolean', default: false},
+  'no-autodiscover': {type: 'boolean', default: false},
 } as const
 
 export function localOptionsFromArgs(values: {
@@ -27,6 +38,7 @@ export function localOptionsFromArgs(values: {
   'mods-dir'?: string[]
   'community-rules'?: string
   offline?: boolean
+  'no-autodiscover'?: boolean
 }): LocalSourceOptions {
   return {
     gameDir: values.game,
@@ -34,6 +46,7 @@ export function localOptionsFromArgs(values: {
     modsDirs: values['mods-dir'],
     communityRulesPath: values['community-rules'],
     offline: values.offline,
+    noAutodiscover: values['no-autodiscover'],
   }
 }
 const OFFICIAL_TITLES: Record<string, string> = {
@@ -296,7 +309,72 @@ export function mergeContent(base: Content, local: Partial<Content>): Content {
   }
 }
 
-/** Load local mods and community rules from CLI options or RIMWORLD_DIR / WORKSHOP_DIR / COMMUNITY_RULES env vars. */
+function resolveGamePaths(
+  gameDir: string,
+  options: {platform?: NodeJS.Platform; exists?: (path: string) => boolean} = {},
+): {dataDir?: string; modsDir?: string} {
+  const p = pathModuleFor(options.platform)
+  const exists = options.exists ?? existsSync
+  const trimmed = gameDir.replace(/[\\/]+$/, '')
+  const isApp = p.basename(trimmed).toLowerCase().endsWith('.app')
+  const dataCandidates = isApp
+    ? [p.join(trimmed, 'Contents', 'Resources', 'Data'), p.join(trimmed, 'Contents', 'Data')]
+    : [
+        p.join(trimmed, 'Data'),
+        p.join(trimmed, 'RimWorldMac.app', 'Contents', 'Resources', 'Data'),
+        p.join(trimmed, 'RimWorldMac.app', 'Contents', 'Data'),
+      ]
+  const modsCandidates = isApp
+    ? [p.join(p.dirname(trimmed), 'Mods'), p.join(trimmed, 'Mods')]
+    : [p.join(trimmed, 'Mods')]
+  return {
+    dataDir: dataCandidates.find((dir) => exists(dir)),
+    modsDir: modsCandidates.find((dir) => exists(dir)),
+  }
+}
+
+/** Auto-discover RimWorld Data/Mods, Workshop 294100, and RimSort communityRules.json across OSes. */
+export function discoverLocalSources(options: PathOptions = {}): DiscoveredSources {
+  const platform = options.platform ?? process.platform
+  const p = pathModuleFor(platform)
+  const env = options.env ?? process.env
+  const exists = options.exists ?? existsSync
+  const home = resolveHome(platform, env, options.home)
+  const steamLibraries = options.steamLibraries ?? discoverSteamLibraries({...options, platform, env, exists, home})
+
+  let gameDir: string | undefined
+  let dataDir: string | undefined
+  let modsDir: string | undefined
+  for (const lib of steamLibraries) {
+    const candidate = p.join(lib, 'steamapps', 'common', 'RimWorld')
+    const resolved = resolveGamePaths(candidate, {platform, exists})
+    if (resolved.dataDir || resolved.modsDir) {
+      gameDir = candidate
+      dataDir = resolved.dataDir
+      modsDir = resolved.modsDir
+      break
+    }
+  }
+
+  const workshopDir = steamLibraries
+    .map((lib) => p.join(lib, 'steamapps', 'workshop', 'content', RIMWORLD_APP_ID))
+    .find((dir) => exists(dir))
+
+  const rimSortBase = platform === 'win32'
+    ? p.join(env.LOCALAPPDATA ?? env.LocalAppData ?? p.join(home, 'AppData', 'Local'), 'RimSort')
+    : platform === 'darwin'
+      ? p.join(home, 'Library', 'Application Support', 'RimSort')
+      : p.join(env.XDG_DATA_HOME || p.join(home, '.local', 'share'), 'RimSort')
+
+  const communityRulesPath = [
+    p.join(rimSortBase, 'databases', 'communityRules.json'),
+    p.join(rimSortBase, 'communityRules.json'),
+  ].find((file) => exists(file))
+
+  return {steamLibraries, gameDir, dataDir, modsDir, workshopDir, communityRulesPath}
+}
+
+/** Load local mods and community rules from CLI options, env vars, or cross-platform auto-discovery. */
 export function loadLocalContent(
   gameVersion = GAME_VERSION,
   options: LocalSourceOptions = {},
@@ -304,16 +382,25 @@ export function loadLocalContent(
   env: NodeJS.ProcessEnv = process.env,
 ): Pick<Content, 'mods' | 'rules'> {
   const version = shortVersion(gameVersion) || GAME_VERSION
-  const gameDir = options.gameDir ?? env.RIMWORLD_DIR
-  const workshopDir = options.workshopDir ?? env.WORKSHOP_DIR
+  const autodiscover = !options.noAutodiscover && env.RIM_AGENT_NO_AUTODISCOVER !== '1' && Object.keys(env).length > 0
+  const wantsGame = options.gameDir === undefined && env.RIMWORLD_DIR === undefined
+  const wantsWorkshop = options.workshopDir === undefined && env.WORKSHOP_DIR === undefined
+  const wantsRules = options.communityRulesPath === undefined && env.COMMUNITY_RULES === undefined
+  const discovered = autodiscover && (wantsGame || wantsWorkshop || wantsRules)
+    ? discoverLocalSources({env})
+    : undefined
+
+  const gameDir = (options.gameDir ?? env.RIMWORLD_DIR ?? (wantsGame ? discovered?.gameDir : undefined))?.trim()
+  const workshopDir = (options.workshopDir ?? env.WORKSHOP_DIR ?? (wantsWorkshop ? discovered?.workshopDir : undefined))?.trim()
   const modsDirs = options.modsDirs ?? []
+  const gamePaths = gameDir ? resolveGamePaths(gameDir) : undefined
 
   // Installed Mods/ and explicit --mods-dir entries override workshop copies; Data/ holds official modules.
   const scanOrder: {dir: string; official: boolean}[] = []
   if (workshopDir) scanOrder.push({dir: workshopDir, official: false})
-  if (gameDir) scanOrder.push({dir: join(gameDir, 'Mods'), official: false})
+  if (gamePaths?.modsDir) scanOrder.push({dir: gamePaths.modsDir, official: false})
   for (const dir of modsDirs) scanOrder.push({dir, official: false})
-  if (gameDir) scanOrder.push({dir: join(gameDir, 'Data'), official: true})
+  if (gamePaths?.dataDir) scanOrder.push({dir: gamePaths.dataDir, official: true})
 
   const mods = new Map<string, Mod>()
   for (const {dir, official} of scanOrder) {
@@ -323,8 +410,9 @@ export function loadLocalContent(
   let rules: Rule[] = []
   if (options.communityRulesPath) {
     rules = loadCommunityRules(options.communityRulesPath, activeIds)
-  } else if (env.COMMUNITY_RULES && existsSync(env.COMMUNITY_RULES)) {
-    rules = loadCommunityRules(env.COMMUNITY_RULES, activeIds)
+  } else {
+    const autoRules = env.COMMUNITY_RULES?.trim() || (wantsRules ? discovered?.communityRulesPath : undefined)
+    if (autoRules && existsSync(autoRules)) rules = loadCommunityRules(autoRules, activeIds)
   }
 
   return {mods: [...mods.values()], rules}
