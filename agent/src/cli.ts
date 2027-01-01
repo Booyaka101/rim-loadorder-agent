@@ -1,4 +1,4 @@
-// npm run agent -- [--list ModsConfig.xml] [--log Player.log] [--game dir] [--workshop dir] [--mods-dir dir ...] [--community-rules file] [--offline] [--model id] [question]
+// npm run agent -- [--list ModsConfig.xml] [--log Player.log] [--game dir] [--workshop dir] [--mods-dir dir ...] [--community-rules file] [--offline] [--no-autodiscover] [--model id] [question]
 import {existsSync} from 'node:fs'
 import {parseArgs} from 'node:util'
 import {ask, SERVERS} from './agent.ts'

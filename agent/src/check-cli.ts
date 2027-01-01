@@ -1,5 +1,5 @@
 // Run the deterministic checker without the agent:
-// npm run check -- [--offline] [--game dir] [--workshop dir] [--mods-dir dir ...] [--community-rules file] [ModsConfig.xml]
+// npm run check -- [--offline] [--no-autodiscover] [--game dir] [--workshop dir] [--mods-dir dir ...] [--community-rules file] [ModsConfig.xml]
 import {parseArgs} from 'node:util'
 import {checkLoadOrder, GAME_VERSION, proposeOrder} from './check.ts'
 import {loadContent, LOCAL_CLI_OPTIONS, localOptionsFromArgs} from './local-mods.ts'
