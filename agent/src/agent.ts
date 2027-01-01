@@ -5,7 +5,7 @@ import {z} from 'zod'
 import {checkLoadOrder, GAME_VERSION, proposeOrder} from './check.ts'
 import {fetchContent} from './content.ts'
 import {loadContent, type LocalSourceOptions} from './local-mods.ts'
-import {MODS_CONFIG, readModList, readPlayerLog, resolvePlayerLog, shortVersion, writeModList} from './rimworld.ts'
+import {readModList, readPlayerLog, resolveModsConfig, resolvePlayerLog, shortVersion, writeModList} from './rimworld.ts'
 
 const CONTEXT = 'https://api.sanity.io/v1/context/organizations'
 
@@ -26,7 +26,7 @@ function localTools(inputs: Inputs) {
   const pathArg = (what: string) => z.string().optional().describe(`Path to ${what}; defaults to the player's own`)
   return createSdkMcpServer({
     name: 'rimworld',
-    version: '1.1.0',
+    version: '1.2.0',
     tools: [
       tool('read_mod_list', "The player's active mods from ModsConfig.xml, in load order (index 0 loads first).",
         {path: pathArg('ModsConfig.xml')},
@@ -116,6 +116,6 @@ export function agentOptions(inputs: Inputs, model: string, servers = SERVERS): 
   }
 }
 
-export function ask(prompt: string, inputs: Inputs = {list: MODS_CONFIG}, model = 'claude-sonnet-5', servers = SERVERS) {
+export function ask(prompt: string, inputs: Inputs = {list: resolveModsConfig()}, model = 'claude-sonnet-5', servers = SERVERS) {
   return query({prompt, options: agentOptions(inputs, model, servers)})
 }

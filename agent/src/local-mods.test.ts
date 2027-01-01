@@ -6,7 +6,15 @@ import {join} from 'node:path'
 import {test} from 'node:test'
 import {checkLoadOrder, proposeOrder} from './check.ts'
 import type {Content} from './content.ts'
-import {loadCommunityRules, loadContent, loadLocalContent, mergeContent, parseAboutXml} from './local-mods.ts'
+import {
+  discoverLocalSources,
+  loadCommunityRules,
+  loadContent,
+  loadLocalContent,
+  localOptionsFromArgs,
+  mergeContent,
+  parseAboutXml,
+} from './local-mods.ts'
 import {readPlayerLog} from './rimworld.ts'
 
 function writeAbout(root: string, folder: string, xml: string) {
@@ -293,4 +301,107 @@ test('offline mode flags missing non-official mods as unknown-mod and parseAbout
   const content = await loadContent(order, '1.7', {offline: true}, {})
   const report = checkLoadOrder(order, content, '1.7')
   assert.deepEqual(report.findings.map((f) => `${f.kind}:${f.mod}`), ['unknown-mod:example.uninstalled'])
+})
+
+test('discoverLocalSources finds Windows, macOS .app, and Linux/XDG Steam + RimSort databases/communityRules.json', () => {
+  // Windows: databases/communityRules.json beats root communityRules.json.
+  const winDb = 'C:\\Users\\p\\AppData\\Local\\RimSort\\databases\\communityRules.json'
+  const winRoot = 'C:\\Users\\p\\AppData\\Local\\RimSort\\communityRules.json'
+  const win = discoverLocalSources({
+    platform: 'win32',
+    home: 'C:\\Users\\p',
+    env: {LOCALAPPDATA: 'C:\\Users\\p\\AppData\\Local'},
+    steamLibraries: ['D:\\SteamLibrary'],
+    exists: (p) =>
+      p === 'D:\\SteamLibrary\\steamapps\\common\\RimWorld\\Data' ||
+      p === 'D:\\SteamLibrary\\steamapps\\common\\RimWorld\\Mods' ||
+      p === 'D:\\SteamLibrary\\steamapps\\workshop\\content\\294100' ||
+      p === winDb ||
+      p === winRoot,
+  })
+  assert.equal(win.gameDir, 'D:\\SteamLibrary\\steamapps\\common\\RimWorld')
+  assert.equal(win.dataDir, 'D:\\SteamLibrary\\steamapps\\common\\RimWorld\\Data')
+  assert.equal(win.modsDir, 'D:\\SteamLibrary\\steamapps\\common\\RimWorld\\Mods')
+  assert.equal(win.workshopDir, 'D:\\SteamLibrary\\steamapps\\workshop\\content\\294100')
+  assert.equal(win.communityRulesPath, winDb)
+
+  // macOS: resolves RimWorldMac.app/Contents/Resources/Data and sibling Mods/.
+  const macLib = '/Users/p/Library/Application Support/Steam'
+  const macGame = `${macLib}/steamapps/common/RimWorld`
+  const macData = `${macGame}/RimWorldMac.app/Contents/Resources/Data`
+  const macRules = '/Users/p/Library/Application Support/RimSort/communityRules.json'
+  const mac = discoverLocalSources({
+    platform: 'darwin',
+    home: '/Users/p',
+    env: {},
+    steamLibraries: [macLib],
+    exists: (p) => p === macData || p === `${macGame}/Mods` || p === macRules,
+  })
+  assert.equal(mac.gameDir, macGame)
+  assert.equal(mac.dataDir, macData)
+  assert.equal(mac.modsDir, `${macGame}/Mods`)
+  assert.equal(mac.communityRulesPath, macRules)
+
+  // Linux: honors XDG_DATA_HOME and config/libraryfolders.vdf fallback paths.
+  const linuxRules = '/xdg/RimSort/databases/communityRules.json'
+  const linux = discoverLocalSources({
+    platform: 'linux',
+    home: '/home/deck',
+    env: {XDG_DATA_HOME: '/xdg'},
+    steamLibraries: ['/run/media/sd/SteamLibrary'],
+    exists: (p) => p === '/run/media/sd/SteamLibrary/steamapps/workshop/content/294100' || p === linuxRules,
+  })
+  assert.equal(linux.workshopDir, '/run/media/sd/SteamLibrary/steamapps/workshop/content/294100')
+  assert.equal(linux.communityRulesPath, linuxRules)
+})
+
+test('loadLocalContent resolves macOS .app Contents/Data and sibling Mods for explicit --game', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rlo-mac-'))
+  const app = join(root, 'RimWorldMac.app')
+  writeAbout(join(app, 'Contents', 'Data'), 'Core', '<ModMetaData><name>Core</name><packageId>ludeon.rimworld</packageId></ModMetaData>')
+  writeAbout(join(root, 'Mods'), 'SiblingMod', '<ModMetaData><name>Sibling</name><packageId>example.sibling</packageId><supportedVersions><li>1.7</li></supportedVersions></ModMetaData>')
+
+  const local = loadLocalContent('1.7', {gameDir: app, noAutodiscover: true}, undefined, {HOME: root})
+  const byId = new Map(local.mods.map((m) => [m.packageId, m]))
+  assert.equal(byId.get('ludeon.rimworld')?.kind, 'official')
+  assert.equal(byId.get('example.sibling')?.title, 'Sibling')
+})
+
+test('no-autodiscover option, RIM_AGENT_NO_AUTODISCOVER=1, and explicit empty env suppress host scans', () => {
+  assert.equal(localOptionsFromArgs({'no-autodiscover': true}).noAutodiscover, true)
+
+  const root = mkdtempSync(join(tmpdir(), 'rlo-auto-'))
+  const steamDir = join(root, 'Steam')
+  const lib = join(root, 'Lib')
+  mkdirSync(join(steamDir, 'config'), {recursive: true})
+  writeFileSync(
+    join(steamDir, 'config', 'libraryfolders.vdf'),
+    `"libraryfolders" { "0" { "path" "${lib.replaceAll('\\', '\\\\')}" "apps" { "294100" "1" } } }`,
+  )
+  writeAbout(join(lib, 'steamapps', 'common', 'RimWorld', 'Data'), 'Core', '<ModMetaData><name>Core</name><packageId>ludeon.rimworld</packageId></ModMetaData>')
+  writeAbout(join(lib, 'steamapps', 'workshop', 'content', '294100'), '999', '<ModMetaData><name>WS</name><packageId>example.ws</packageId><supportedVersions><li>1.7</li></supportedVersions></ModMetaData>')
+  const rimSortDb = join(root, 'LocalAppData', 'RimSort', 'databases')
+  mkdirSync(rimSortDb, {recursive: true})
+  writeFileSync(join(rimSortDb, 'communityRules.json'), JSON.stringify({rules: {'example.ws': {loadBottom: {value: true}}}}))
+
+  const env: NodeJS.ProcessEnv = {
+    'ProgramFiles(x86)': root,
+    LOCALAPPDATA: join(root, 'LocalAppData'),
+    USERPROFILE: root,
+    HOME: root,
+    XDG_DATA_HOME: join(root, 'LocalAppData'),
+  }
+  const hostReady = process.platform === 'win32'
+  if (hostReady) {
+    const discovered = loadLocalContent('1.7', {}, new Set(['example.ws']), env)
+    assert.deepEqual(discovered.mods.map((m) => m.packageId).sort(), ['example.ws', 'ludeon.rimworld'])
+    assert.deepEqual(discovered.rules.map((r) => `${r.subject}:${r.relation}`), ['example.ws:loadBottom'])
+  }
+
+  assert.deepEqual(loadLocalContent('1.7', {noAutodiscover: true}, undefined, env), {mods: [], rules: []})
+  assert.deepEqual(loadLocalContent('1.7', {}, undefined, {...env, RIM_AGENT_NO_AUTODISCOVER: '1'}), {mods: [], rules: []})
+  assert.deepEqual(
+    loadLocalContent('1.7', {}, undefined, {...env, RIMWORLD_DIR: '', WORKSHOP_DIR: '', COMMUNITY_RULES: ''}),
+    {mods: [], rules: []},
+  )
 })

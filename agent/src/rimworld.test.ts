@@ -4,7 +4,17 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {test} from 'node:test'
 import type {Incident} from './content.ts'
-import {readModList, readPlayerLog, resolvePlayerLog, shortVersion, stripWaylithPrefix} from './rimworld.ts'
+import {
+  discoverSteamLibraries,
+  parseLibraryFoldersVdf,
+  readModList,
+  readPlayerLog,
+  resolveConfigDir,
+  resolveModsConfig,
+  resolvePlayerLog,
+  shortVersion,
+  stripWaylithPrefix,
+} from './rimworld.ts'
 
 // Lines from a real RimWorld 1.6 Player.log for the demo list.
 const LOG = String.raw`Fallback handler could not load library D:/SteamLibrary/steamapps/common/RimWorld/RimWorldWin64_Data/MonoBleedingEdge/data-0000021BB92128E0.dll
@@ -150,4 +160,147 @@ test('readModList strips BOM and lowercases active mod ids', () => {
     version: '1.7.4976 rev1043',
     order: ['ludeon.rimworld', 'example.moda'],
   })
+})
+
+test('resolveConfigDir and resolveModsConfig cover override, Windows, macOS, Linux, and Proton compatdata', () => {
+  const protonLib = '/deck/sd'
+  const protonCfg = `${protonLib}/steamapps/compatdata/294100/pfx/drive_c/users/steamuser/AppData/LocalLow/Ludeon Studios/RimWorld by Ludeon Studios`
+
+  // Explicit RIMWORLD_CONFIG_DIR always wins.
+  assert.equal(
+    resolveConfigDir({platform: 'linux', home: '/home/p', env: {RIMWORLD_CONFIG_DIR: '/custom/cfg'}, exists: () => false}),
+    '/custom/cfg',
+  )
+  assert.equal(
+    resolveModsConfig({platform: 'linux', home: '/home/p', env: {RIMWORLD_CONFIG_DIR: '/custom/cfg'}, exists: () => false}),
+    '/custom/cfg/Config/ModsConfig.xml',
+  )
+
+  // Windows default uses USERPROFILE.
+  assert.equal(
+    resolveConfigDir({platform: 'win32', env: {USERPROFILE: 'C:\\Users\\player'}, exists: () => false}),
+    'C:\\Users\\player\\AppData\\LocalLow\\Ludeon Studios\\RimWorld by Ludeon Studios',
+  )
+
+  // macOS prefers RimWorld, falls back to Ludeon Studios subdir when present.
+  assert.equal(
+    resolveConfigDir({platform: 'darwin', home: '/Users/player', env: {}, exists: () => false}),
+    '/Users/player/Library/Application Support/RimWorld',
+  )
+  assert.equal(
+    resolveConfigDir({
+      platform: 'darwin',
+      home: '/Users/player',
+      env: {},
+      exists: (p) => p === '/Users/player/Library/Application Support/Ludeon Studios/RimWorld by Ludeon Studios/Config/ModsConfig.xml',
+    }),
+    '/Users/player/Library/Application Support/Ludeon Studios/RimWorld by Ludeon Studios',
+  )
+
+  // Linux / Steam Deck picks native config, ~/.config/RimWorld, or Proton compatdata.
+  assert.equal(
+    resolveConfigDir({platform: 'linux', home: '/home/deck', env: {}, steamLibraries: [protonLib], exists: () => false}),
+    '/home/deck/.config/unity3d/Ludeon Studios/RimWorld by Ludeon Studios',
+  )
+  assert.equal(
+    resolveConfigDir({
+      platform: 'linux',
+      home: '/home/deck',
+      env: {},
+      steamLibraries: [protonLib],
+      exists: (p) => p === '/home/deck/.config/RimWorld/Config/ModsConfig.xml',
+    }),
+    '/home/deck/.config/RimWorld',
+  )
+  assert.equal(
+    resolveConfigDir({
+      platform: 'linux',
+      home: '/home/deck',
+      env: {},
+      steamLibraries: [protonLib],
+      exists: (p) => p === `${protonCfg}/Config/ModsConfig.xml`,
+    }),
+    protonCfg,
+  )
+})
+
+test('resolvePlayerLog checks macOS ~/Library/Logs fallback without hiding explicit 1.6/1.7 logs', () => {
+  const macLog = '/Users/player/Library/Logs/Ludeon Studios/RimWorld by Ludeon Studios/Player.log'
+  const cfg = '/Users/player/Library/Application Support/RimWorld'
+
+  assert.equal(
+    resolvePlayerLog('1.6.4850', undefined, {platform: 'darwin', home: '/Users/player', env: {}, exists: (p) => p === macLog}),
+    macLog,
+  )
+  assert.equal(
+    resolvePlayerLog('1.7.4976', undefined, {
+      platform: 'darwin',
+      home: '/Users/player',
+      env: {},
+      exists: (p) => p === macLog || p === `${cfg}/Logs/Player.log`,
+    }),
+    `${cfg}/Logs/Player.log`,
+  )
+})
+
+test('parseLibraryFoldersVdf parses modern and legacy formats and discoverSteamLibraries prioritizes 294100', () => {
+  const modern = `// comment
+  "libraryfolders"
+  {
+    "0"
+    {
+      "path" "C:\\\\Program Files (x86)\\\\Steam"
+      "apps"
+      {
+        "228980" "1"
+      }
+    }
+    "1"
+    {
+      "path" "D:\\\\SteamLibrary"
+      "apps"
+      {
+        "294100" "12345"
+      }
+    }
+  }`
+  assert.deepEqual(parseLibraryFoldersVdf(modern), [
+    {path: 'C:\\Program Files (x86)\\Steam', apps: ['228980']},
+    {path: 'D:\\SteamLibrary', apps: ['294100']},
+  ])
+
+  const legacy = `"LibraryFolders"
+  {
+    "TimeNextStatsReport" "999"
+    "1" "/mnt/sd/SteamLibrary"
+  }`
+  assert.deepEqual(parseLibraryFoldersVdf(legacy), [{path: '/mnt/sd/SteamLibrary', apps: []}])
+
+  const root = mkdtempSync(join(tmpdir(), 'rlo-vdf-'))
+  const steamApps = join(root, 'steamapps')
+  mkdirSync(steamApps, {recursive: true})
+  const libOther = join(root, 'lib-other')
+  const libRim = join(root, 'lib-rim')
+  writeFileSync(
+    join(steamApps, 'libraryfolders.vdf'),
+    `"libraryfolders" {
+      "0" { "path" "${libOther.replaceAll('\\', '\\\\')}" "apps" { "228980" "1" } }
+      "1" { "path" "${libRim.replaceAll('\\', '\\\\')}" "apps" { "294100" "1" } }
+    }`,
+  )
+  const libs = discoverSteamLibraries({platform: 'win32', env: {'ProgramFiles(x86)': root}})
+  // When root matches ProgramFiles(x86), steamRootCandidates appends \Steam, so test with matching Steam dir too.
+  assert.deepEqual(libs, [])
+
+  const steamDir = join(root, 'Steam')
+  mkdirSync(join(steamDir, 'steamapps'), {recursive: true})
+  writeFileSync(
+    join(steamDir, 'steamapps', 'libraryfolders.vdf'),
+    `"libraryfolders" {
+      "0" { "path" "${libOther.replaceAll('\\', '\\\\')}" "apps" { "228980" "1" } }
+      "1" { "path" "${libRim.replaceAll('\\', '\\\\')}" "apps" { "294100" "1" } }
+      "2" { "path" "${libRim.replaceAll('\\', '/')}/" "apps" { "228980" "1" } }
+    }`,
+  )
+  assert.deepEqual(discoverSteamLibraries({platform: 'win32', env: {'ProgramFiles(x86)': root}}), [libRim, steamDir, libOther])
 })

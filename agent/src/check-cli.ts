@@ -1,13 +1,13 @@
 // Run the deterministic checker without the agent:
-// npm run check -- [--offline] [--game dir] [--workshop dir] [--mods-dir dir ...] [--community-rules file] [ModsConfig.xml]
+// npm run check -- [--offline] [--no-autodiscover] [--game dir] [--workshop dir] [--mods-dir dir ...] [--community-rules file] [ModsConfig.xml]
 import {parseArgs} from 'node:util'
 import {checkLoadOrder, GAME_VERSION, proposeOrder} from './check.ts'
 import {loadContent, LOCAL_CLI_OPTIONS, localOptionsFromArgs} from './local-mods.ts'
-import {MODS_CONFIG, readModList, shortVersion} from './rimworld.ts'
+import {readModList, resolveModsConfig, shortVersion} from './rimworld.ts'
 
 const {values, positionals} = parseArgs({allowPositionals: true, options: LOCAL_CLI_OPTIONS})
 
-const {version, order} = readModList(positionals[0] ?? MODS_CONFIG)
+const {version, order} = readModList(positionals[0] ?? resolveModsConfig())
 const gameVersion = shortVersion(version) || GAME_VERSION
 const content = await loadContent(order, gameVersion, localOptionsFromArgs(values))
 const report = checkLoadOrder(order, content, gameVersion)

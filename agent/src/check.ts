@@ -40,20 +40,41 @@ export interface Report {
 
 const isOfficial = (id: string) => id.toLowerCase().startsWith('ludeon.')
 
-export function orderEdges(content: Content): Edge[] {
+export function orderEdges(content: Content, active?: Set<string>): Edge[] {
   const edges: Edge[] = []
+  const seen = new Map<string, Edge>()
+  const add = (edge: Edge) => {
+    const key = `${edge.before}>${edge.after}|${edge.source}`
+    const existing = seen.get(key)
+    if (existing) {
+      if (!existing.note && edge.note) existing.note = edge.note
+      return
+    }
+    seen.set(key, edge)
+    edges.push(edge)
+  }
+
   for (const m of content.mods) {
     const id = m.packageId.toLowerCase()
-    for (const t of m.loadAfter ?? []) edges.push({before: t.toLowerCase(), after: id, source: 'author'})
-    for (const t of m.loadBefore ?? []) edges.push({before: id, after: t.toLowerCase(), source: 'author'})
+    for (const d of m.dependencies ?? []) {
+      const primary = d.packageId.toLowerCase()
+      if (!active || active.has(primary)) {
+        add({before: primary, after: id, source: 'author'})
+      } else {
+        const alt = (d.alternativePackageIds ?? []).map((a) => a.toLowerCase()).find((a) => active.has(a))
+        if (alt) add({before: alt, after: id, source: 'author'})
+      }
+    }
+    for (const t of m.loadAfter ?? []) add({before: t.toLowerCase(), after: id, source: 'author'})
+    for (const t of m.loadBefore ?? []) add({before: id, after: t.toLowerCase(), source: 'author'})
   }
   for (const r of content.rules) {
     if (!r.target) continue
     const note = r.note ?? undefined
     const subject = r.subject.toLowerCase()
     const target = r.target.toLowerCase()
-    if (r.relation === 'loadAfter') edges.push({before: target, after: subject, source: 'rimsort-community', note})
-    if (r.relation === 'loadBefore') edges.push({before: subject, after: target, source: 'rimsort-community', note})
+    if (r.relation === 'loadAfter') add({before: target, after: subject, source: 'rimsort-community', note})
+    if (r.relation === 'loadBefore') add({before: subject, after: target, source: 'rimsort-community', note})
   }
   return edges
 }
@@ -101,7 +122,8 @@ export function checkLoadOrder(order: string[], content: Content, gameVersion = 
     }
   }
 
-  const edges = orderEdges(content).filter((e) => active(e.before) && active(e.after))
+  const activeSet = new Set(normalized)
+  const edges = orderEdges(content, activeSet).filter((e) => activeSet.has(e.before) && activeSet.has(e.after))
   const claimed = new Map<string, Edge>()
   for (const e of edges) claimed.set(`${e.before}>${e.after}`, e)
   const reported = new Set<string>()
@@ -141,10 +163,7 @@ export function checkLoadOrder(order: string[], content: Content, gameVersion = 
     }
   }
 
-  const {top, bottom} = placementRules(content)
-  // A mod that must load before the game itself (Harmony, Prepatcher) is above any load-top rule.
-  const aboveGame = new Set(edges.filter((e) => isOfficial(e.after)).map((e) => e.before))
-  const ordinary = normalized.filter((id) => !isOfficial(id) && !aboveGame.has(id) && !top.has(id) && !bottom.has(id))
+  const {top, bottom, aboveGame, ordinary} = placementContext(normalized, edges, content)
   const firstOrdinary = ordinary.length ? pos.get(ordinary[0])! : Infinity
   const lastOrdinary = ordinary.length ? pos.get(ordinary.at(-1)!)! : -Infinity
   for (const id of top) {
@@ -183,6 +202,51 @@ function placementRules(content: Content) {
   return {top, bottom}
 }
 
+function placementContext(order: string[], edges: Edge[], content: Content) {
+  const {top, bottom} = placementRules(content)
+  // A mod that must load before the game itself (Harmony, Prepatcher) is above any load-top rule.
+  const aboveGame = new Set(edges.filter((e) => isOfficial(e.after)).map((e) => e.before))
+  const ordinary = order.filter((id) => !isOfficial(id) && !aboveGame.has(id) && !top.has(id) && !bottom.has(id))
+  return {top, bottom, aboveGame, ordinary}
+}
+
+function applyPlacement(order: string[], edges: Edge[], content: Content): string[] {
+  const initialPos = new Map(order.map((id, i) => [id, i]))
+  const satisfied = edges.filter((e) => initialPos.get(e.before)! < initialPos.get(e.after)!)
+  const {top, bottom, aboveGame, ordinary} = placementContext(order, edges, content)
+  if (!ordinary.length) return order
+
+  const firstOrdinary = ordinary[0]
+  const lastOrdinary = ordinary.at(-1)!
+  const respectsEdges = (candidate: string[]) => {
+    const pos = new Map(candidate.map((id, i) => [id, i]))
+    return satisfied.every((e) => pos.get(e.before)! < pos.get(e.after)!)
+  }
+
+  let current = order
+  const topCandidates = current.filter((id) => top.has(id) && !bottom.has(id) && !isOfficial(id) && !aboveGame.has(id))
+  for (const id of topCandidates) {
+    const pos = new Map(current.map((x, i) => [x, i]))
+    const anchorIdx = pos.get(firstOrdinary)!
+    const lastFixed = current.reduce((acc, x, i) => (isOfficial(x) || aboveGame.has(x) ? i : acc), -1)
+    if (pos.get(id)! <= anchorIdx || anchorIdx < lastFixed) continue
+    const candidate = moveTo(current, id, firstOrdinary, 0)
+    if (respectsEdges(candidate)) current = candidate
+  }
+
+  const bottomCandidates = [...current]
+    .reverse()
+    .filter((id) => bottom.has(id) && !top.has(id) && !isOfficial(id) && !aboveGame.has(id))
+  for (const id of bottomCandidates) {
+    const pos = new Map(current.map((x, i) => [x, i]))
+    if (pos.get(id)! >= pos.get(lastOrdinary)!) continue
+    const candidate = moveTo(current, id, lastOrdinary, 1)
+    if (respectsEdges(candidate)) current = candidate
+  }
+
+  return current
+}
+
 export interface Proposal {
   order: string[]
   moved: string[]
@@ -194,13 +258,14 @@ export interface Proposal {
  * before the earlier one, or move the earlier one down to just after it, whichever
  * leaves fewer violations. Claims no single move can fix are then settled by a stable
  * topological sort, run from the top and from the bottom, keeping whichever disturbs
- * the list less. Only claims inside a real cycle end up ignored. Load-top and
- * load-bottom rules are left to the report.
+ * the list less. Only claims inside a real cycle end up ignored. After order edges are
+ * settled, load-top and load-bottom rules are applied without violating any satisfied
+ * edge or pushing ordinary load-top mods above official/above-game mods.
  */
 export function proposeOrder(order: string[], content: Content): Proposal {
   const normalized = order.map((id) => id.toLowerCase())
   const active = new Set(normalized)
-  const edges = orderEdges(content).filter((e) => active.has(e.before) && active.has(e.after))
+  const edges = orderEdges(content, active).filter((e) => active.has(e.before) && active.has(e.after))
   const stuck: Edge[] = []
   const violated = (o: string[]) => {
     const pos = new Map(o.map((id, i) => [id, i]))
@@ -209,7 +274,10 @@ export function proposeOrder(order: string[], content: Content): Proposal {
   let current = normalized
   for (let bad = violated(current); bad.length; ) {
     const e = bad[0]
-    const best = [moveTo(current, e.after, e.before, 1), moveTo(current, e.before, e.after, 0)]
+    const candidates = isOfficial(e.after) && !isOfficial(e.before)
+      ? [moveTo(current, e.before, e.after, 0), moveTo(current, e.after, e.before, 1)]
+      : [moveTo(current, e.after, e.before, 1), moveTo(current, e.before, e.after, 0)]
+    const best = candidates
       .map((o) => ({o, bad: violated(o)}))
       .sort((x, y) => x.bad.length - y.bad.length)[0]
     if (best.bad.length < bad.length) {
@@ -220,9 +288,15 @@ export function proposeOrder(order: string[], content: Content): Proposal {
       bad = violated(current)
     }
   }
-  if (!stuck.length) return {order: current, moved: moved(normalized, current), ignored: []}
+  if (!stuck.length) {
+    const placed = applyPlacement(current, edges, content)
+    return {order: placed, moved: moved(normalized, placed), ignored: []}
+  }
   const [best] = [stableSort(current, edges, false), stableSort(current, edges, true)]
-    .map((r) => ({...r, moved: moved(normalized, r.order)}))
+    .map((r) => {
+      const placed = applyPlacement(r.order, edges, content)
+      return {order: placed, ignored: r.ignored, moved: moved(normalized, placed)}
+    })
     .sort((x, y) => x.ignored.length - y.ignored.length || x.moved.length - y.moved.length)
   return best
 }
