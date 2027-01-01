@@ -33,14 +33,15 @@ npm test
 npm run check -- ../data/demo/ModsConfig.xml
 ```
 
-`check` needs no token; it reads the public dataset and can also scan your own installed mods and RimSort community rules (or run fully offline without Sanity):
+`check` needs no token; it reads the public dataset and can also scan your own installed mods and RimSort community rules (or run fully offline without Sanity). When you omit `--game`, `--workshop`, and `--community-rules`, it auto-discovers RimWorld, Workshop `294100`, and RimSort's `communityRules.json` via Steam's `libraryfolders.vdf` across Windows, macOS (including `RimWorldMac.app`), and Linux/Steam Deck (including Proton):
 
 ```sh
+npm run check -- --offline ../data/demo/ModsConfig.xml
 npm run check -- --offline --game "D:/SteamLibrary/steamapps/common/RimWorld" --workshop "D:/SteamLibrary/steamapps/workshop/content/294100"
 npm run check -- --offline --mods-dir ./path/to/mods --community-rules ./communityRules.json ./ModsConfig.xml
 ```
 
-You can also point `RIMWORLD_DIR`, `WORKSHOP_DIR`, and `COMMUNITY_RULES` env vars at your local install. `--mods-dir` is repeatable.
+You can also point `RIMWORLD_DIR`, `WORKSHOP_DIR`, `COMMUNITY_RULES`, and `RIMWORLD_CONFIG_DIR` env vars at your local install, or pass `--no-autodiscover` (or `RIM_AGENT_NO_AUTODISCOVER=1`) to skip host discovery. `--mods-dir` is repeatable.
 
 The full agent also needs a Claude login (Claude Code) or `ANTHROPIC_API_KEY`, and an organization token with the Context Viewer role in `.env` (see `.env.example`, or pass `--offline` to use only the local `rimworld` MCP tools):
 
@@ -48,7 +49,7 @@ The full agent also needs a Claude login (Claude Code) or `ANTHROPIC_API_KEY`, a
 npm run agent -- --list ../data/demo/ModsConfig.xml --log ../data/demo/Player.log "why does my game throw errors?"
 ```
 
-Without `--list` and `--log` it reads your own game's `ModsConfig.xml` and resolves `Logs/Player.log` (RimWorld 1.7 Waylith) or `Player.log` (1.6) automatically. It never changes your ModsConfig.xml; if you accept the reorder it writes a new file next to it.
+Without `--list` and `--log` it resolves your `ModsConfig.xml` and `Player.log` across Windows, macOS (including `~/Library/Logs/Ludeon Studios/RimWorld by Ludeon Studios/Player.log`), and Linux/Steam Deck (including Proton `compatdata/294100`), distinguishing 1.7 Waylith (`Logs/Player.log`) from 1.6 (`Player.log`). It never changes your ModsConfig.xml; if you accept the reorder it writes a new file next to it. `proposeOrder()` enforces dependency edges (including `alternativePackageIds`), `loadAfter`/`loadBefore`, and `loadTop`/`loadBottom` placement rules without moving official or `aboveGame` mods out of place.
 
 ## Does the knowledge base help?
 
