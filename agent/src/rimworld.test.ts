@@ -277,10 +277,20 @@ test('parseLibraryFoldersVdf parses modern and legacy formats and discoverSteamL
   assert.deepEqual(parseLibraryFoldersVdf(legacy), [{path: '/mnt/sd/SteamLibrary', apps: []}])
 
   const root = mkdtempSync(join(tmpdir(), 'rlo-vdf-'))
-  const steamApps = join(root, 'steamapps')
-  mkdirSync(steamApps, {recursive: true})
   const libOther = join(root, 'lib-other')
   const libRim = join(root, 'lib-rim')
+  const hostOpts = process.platform === 'win32'
+    ? {platform: 'win32' as const, env: {'ProgramFiles(x86)': root}}
+    : process.platform === 'darwin'
+      ? {platform: 'darwin' as const, home: root, env: {}}
+      : {platform: 'linux' as const, home: root, env: {}}
+  const steamDir = process.platform === 'win32'
+    ? join(root, 'Steam')
+    : process.platform === 'darwin'
+      ? join(root, 'Library', 'Application Support', 'Steam')
+      : join(root, '.local', 'share', 'Steam')
+  const steamApps = join(root, 'steamapps')
+  mkdirSync(steamApps, {recursive: true})
   writeFileSync(
     join(steamApps, 'libraryfolders.vdf'),
     `"libraryfolders" {
@@ -288,11 +298,9 @@ test('parseLibraryFoldersVdf parses modern and legacy formats and discoverSteamL
       "1" { "path" "${libRim.replaceAll('\\', '\\\\')}" "apps" { "294100" "1" } }
     }`,
   )
-  const libs = discoverSteamLibraries({platform: 'win32', env: {'ProgramFiles(x86)': root}})
-  // When root matches ProgramFiles(x86), steamRootCandidates appends \Steam, so test with matching Steam dir too.
-  assert.deepEqual(libs, [])
+  // A libraryfolders.vdf directly under root is ignored because steamRootCandidates looks inside the platform Steam dir.
+  assert.deepEqual(discoverSteamLibraries(hostOpts), [])
 
-  const steamDir = join(root, 'Steam')
   mkdirSync(join(steamDir, 'steamapps'), {recursive: true})
   writeFileSync(
     join(steamDir, 'steamapps', 'libraryfolders.vdf'),
@@ -302,5 +310,5 @@ test('parseLibraryFoldersVdf parses modern and legacy formats and discoverSteamL
       "2" { "path" "${libRim.replaceAll('\\', '/')}/" "apps" { "228980" "1" } }
     }`,
   )
-  assert.deepEqual(discoverSteamLibraries({platform: 'win32', env: {'ProgramFiles(x86)': root}}), [libRim, steamDir, libOther])
+  assert.deepEqual(discoverSteamLibraries(hostOpts), [libRim, steamDir, libOther])
 })
